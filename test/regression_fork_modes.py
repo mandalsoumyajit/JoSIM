@@ -482,16 +482,18 @@ class ForkModes(unittest.TestCase):
         self.assertEqual(len(rows), 640, output[-1500:])
 
     def window_volts(self, args, deck, trace, name="iv.csv"):
-        """Mean junction voltage over consecutive 20 ps windows, Phi0/2pi times the phase advance over each."""
+        """Mean junction voltage over consecutive 20 ps windows, Phi0/2pi times the phase advance over each.
+        For a tuple of traces, a list per trace from the one run."""
         output = self.run_josim(["-V", "1", "-m", "1", *args, "-o", name], deck)
         names, rows = read_csv(self.dir / name)
-        column = names.index(trace)
         per_window = 20
-        volts = []
-        for start in range(0, len(rows) - per_window, per_window):
-            a, b = rows[start], rows[start + per_window]
-            volts.append(PHI0 / (2 * math.pi) * (b[column] - a[column]) / (b[0] - a[0]))
-        return volts, output
+        found = []
+        for one in ((trace,) if isinstance(trace, str) else trace):
+            column = names.index(one)
+            found.append([PHI0 / (2 * math.pi) * (rows[s + per_window][column] - rows[s][column])
+                          / (rows[s + per_window][0] - rows[s][0])
+                          for s in range(0, len(rows) - per_window, per_window)])
+        return (found[0] if isinstance(trace, str) else found), output
 
     def test_unshunted_junction_above_the_gap(self):
         """An unshunted RTYPE=1 junction ramped through the gap to 2.9 Ic and back: every solver path follows the
@@ -533,6 +535,30 @@ class ForkModes(unittest.TestCase):
                     self.assertLess(volts[-1], 0.05e-3, "retrapped after the drive returns to zero")
                     worst = max(abs(a - b) for a, b in zip(volts, reference))
                     self.assertLess(worst, 0.02e-3, f"worst window difference from MNA {worst:.3e} V")
+
+    def test_unshunted_junctions_in_the_openmp_nodal_loop(self):
+        """The nodal loop's OpenMP junction pass (-p -n with 16384 or more junctions and no lines): 16400 copies of
+        the unshunted junction, each ramped through the gap to 2.9 Ic, follow the single junction under MNA.
+        Without OpenMP the same deck runs the serial nodal loop."""
+        junction = ("IF{k} 0 a{k} PWL(0 0 0.1n 0 0.35n 48.4e-6)\nLF{k} a{k} b{k} 8e-12\nBX{k} b{k} 0 mj\n"
+                    "RT{k} b{k} 0 1e9\n")
+        tran = ".tran 2e-14 0.46e-9 0 1e-12\n"
+        single = "* one junction\n" + UNSHUNTED + junction.format(k=1) + tran + ".print P(BX1)\n.end\n"
+        printed = (1, 8200, 16400)
+        many = ("* 16400 junctions\n" + UNSHUNTED + "".join(junction.format(k=k) for k in range(1, 16401)) + tran
+                + "".join(f".print P(BX{k})\n" for k in printed) + ".end\n")
+        reference, _ = self.window_volts(["-a", "1"], single, "P(BX1)")
+
+        at_gap = 11  # 0.22-0.24 ns, 23-27 uA: switched and charged up to the gap
+        held = 21  # 0.42-0.44 ns, at 48.4 uA since 0.35 ns
+        self.assertTrue(2.75e-3 < reference[at_gap] < 2.9e-3, "at the gap")
+        self.assertLess(abs(reference[held] / (48.4e-6 * 95.43) - 1), 0.01, "normal branch, V = I RN")
+        found, _ = self.window_volts(["-p", "-n"], many, tuple(f"P(BX{k})" for k in printed), name="many.csv")
+        for k, volts in zip(printed, found):
+            with self.subTest(junction=k):
+                self.assertEqual(len(volts), len(reference))
+                worst = max(abs(a - b) for a, b in zip(volts, reference))
+                self.assertLess(worst, 0.02e-3, f"worst window difference from MNA {worst:.3e} V")
 
     def test_voltage_analysis_phase_output(self):
         deck = jtl(extra=".print phase B2\n.print nodep 5 0\n.print nodev 3 0")

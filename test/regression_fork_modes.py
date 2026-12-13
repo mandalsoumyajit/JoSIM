@@ -54,6 +54,10 @@ RL 6 0 5
 
 PULSES = "pwl(0 0 30p 0 32p 500u 34p 0 70p 0 72p 500u 74p 0)"
 
+# An unshunted junction with a sharp gap (MPW1 test-chain junction): latches, then reads RN above the gap.
+UNSHUNTED = ".model mj jj(RTYPE=1 VG=2.8e-3 DELV=1e-4 ICFCT=0.785398 IC=16.767e-6 C=8.3835e-14 RN=95.43 R0=954.3)\n"
+PHI0 = 2.067833848e-15
+
 # Every linear device kind on both sides of a transmission line (partitions), with a spread for Monte Carlo.
 RICH = """* rich deck
 .model jmod jj(rtype=1, vg=2.8mV, cap=0.07pF, r0=160ohm, rn=16ohm, icrit=0.25mA)
@@ -476,6 +480,59 @@ class ForkModes(unittest.TestCase):
         output = self.run_josim(["-V", "1", "-n", "-o", "chain.csv"], deck)
         names, rows = read_csv(self.dir / "chain.csv")
         self.assertEqual(len(rows), 640, output[-1500:])
+
+    def window_volts(self, args, deck, trace, name="iv.csv"):
+        """Mean junction voltage over consecutive 20 ps windows, Phi0/2pi times the phase advance over each."""
+        output = self.run_josim(["-V", "1", "-m", "1", *args, "-o", name], deck)
+        names, rows = read_csv(self.dir / name)
+        column = names.index(trace)
+        per_window = 20
+        volts = []
+        for start in range(0, len(rows) - per_window, per_window):
+            a, b = rows[start], rows[start + per_window]
+            volts.append(PHI0 / (2 * math.pi) * (b[column] - a[column]) / (b[0] - a[0]))
+        return volts, output
+
+    def test_unshunted_junction_above_the_gap(self):
+        """An unshunted RTYPE=1 junction ramped through the gap to 2.9 Ic and back: every solver path follows the
+        model (zero voltage, gap transition, I*RN, retrapping) as the MNA loop does. The nodal loops once kept the
+        transition branch's offset current at its setup value (zero), which pinned the junction at VG - DELV/2."""
+        junction = ("IF1 0 a1 PWL(0 0 0.1n 0 1.1n 50.3e-6 2.1n 0)\nLF1 a1 b1 8e-12\nBX1 b1 0 mj\nRT1 b1 0 1e9\n"
+                    ".tran 5e-15 2.4e-9 0 1e-12\n.print P(BX1)\n")
+        alone = "* unshunted junction\n" + UNSHUNTED + junction + ".end\n"
+        # The same junction beside the 40-stage JTL split by a line: the nodal solver's partitioned windowed loop.
+        lines = [".model jmod jj(rtype=1, vg=2.8mV, cap=0.07pF, r0=160ohm, rn=16ohm, icrit=0.25mA)"]
+        node = "n0"
+        for k in range(40):
+            if k == 20:
+                lines.append(f"T1 {node} 0 m0 0 TD=4p Z0=2")
+                node = "m0"
+            lines += [f"B{k} {node} 0 jmod", f"RS{k} {node} 0 3", f"IB{k} 0 {node} pwl(0 0 10p 175u)",
+                      f"L{k} {node} s{k} 2p"]
+            node = f"s{k}"
+        lines.append(f"RL {node} 0 5")
+        beside = "* unshunted junction beside a chain\n" + UNSHUNTED + "\n".join(lines) + "\n" + junction + ".end\n"
+        rn, lower, upper = 95.43, 2.75e-3, 2.85e-3
+
+        def at(microamps, down=False):
+            """Index of the 20 ps window centred nearest to the drive current (uA) on the up or down ramp."""
+            t = 0.1e-9 + microamps / 50.3 * 1e-9 if not down else 1.1e-9 + (1 - microamps / 50.3) * 1e-9
+            return round((t - 10e-12) / 20e-12)
+
+        for label, deck in (("alone", alone), ("beside a chain", beside)):
+            reference, _ = self.window_volts(["-a", "1"], deck, "P(BX1)")
+            for args in (["-n", "-a", "1"], ["-n", "-a", "0"], ["-a", "0"], ["-p", "-n"]):
+                with self.subTest(deck=label, args=args):
+                    volts, output = self.window_volts(args, deck, "P(BX1)")
+                    if label != "alone" and "-n" in args:
+                        self.assertIn("Partitioned Nodal Solver", output, output[-1500:])
+                    self.assertEqual(len(volts), len(reference))
+                    self.assertLess(abs(volts[at(10)]), 0.05e-3, "zero-voltage state below Ic")
+                    self.assertLess(abs(volts[at(48.4)] / (48.4e-6 * rn) - 1), 0.01, "normal branch, V = I RN")
+                    self.assertTrue(lower < volts[at(10, down=True)] < upper, "gap transition on the way down")
+                    self.assertLess(volts[-1], 0.05e-3, "retrapped after the drive returns to zero")
+                    worst = max(abs(a - b) for a, b in zip(volts, reference))
+                    self.assertLess(worst, 0.02e-3, f"worst window difference from MNA {worst:.3e} V")
 
     def test_voltage_analysis_phase_output(self):
         deck = jtl(extra=".print phase B2\n.print nodep 5 0\n.print nodev 3 0")

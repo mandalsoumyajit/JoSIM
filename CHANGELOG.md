@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed the nodal solver (`-n`) for `RTYPE=1` junctions driven above the gap.
+  Its loops kept the transition branch's offset current at its setup value (zero),
+  so the transition branch conducted `GLARGE*V` instead of
+  `(VG-DELV/2)/R0 + GLARGE*(V-(VG-DELV/2))`. A switched unshunted junction then
+  stayed just under `VG-DELV/2` at any current instead of reaching `I*RN`. `-n`
+  now agrees with the MNA loop over the whole IV curve and on retrapping
+  (`regression::fork_modes`). Shunted `RTYPE=1` junctions that stay under the gap
+  and all `RTYPE=0` junctions are unchanged, bit for bit.
 - Extended capacitor `IC=` initialization to phase sources and all four linear
   controlled sources (`E`, `F`, `G`, `H`) in both analysis modes. Initial source
   constraints, derivatives and phase offsets now supply consistent histories,

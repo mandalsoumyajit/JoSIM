@@ -8927,6 +8927,9 @@ void Simulation::trans_sim_nodal(Matrix& mObj) {
                         }
                         stepNeedsRLU = true;
                     }
+                    // update_value also sets the transition branch's offset current it_ (its sign follows v0), which
+                    // can change while the conductance does not; the current RHS below reads gj.it, so copy it here.
+                    if (gj.rtype == 1) { gj.it = jj.it_; }
                     double ic_sin_phi = 0.0;
                     if (gj.cprLen == 1) {
                         ic_sin_phi = gj.ic * (gj.cpr[0] * std::sin(phi0 - gj.phiOff));
@@ -9013,6 +9016,9 @@ void Simulation::trans_sim_nodal(Matrix& mObj) {
                         if (gj.nzIdxQP >= 0) { nodalNz_[gj.nzIdxQP] -= deltaG; }
                         stepNeedsRLU = true;
                     }
+                    // update_value also sets the transition branch's offset current it_ (its sign follows v0), which
+                    // can change while the conductance does not; the current RHS below reads gj.it, so copy it here.
+                    if (gj.rtype == 1) { gj.it = jj.it_; }
                     double ic_sin_phi = 0.0;
                     if (gj.cprLen == 1) {
                         ic_sin_phi = gj.ic * (gj.cpr[0] * std::sin(phi0 - gj.phiOff));
@@ -9718,6 +9724,9 @@ void Simulation::trans_sim_nodal_omp_windowed(Matrix& mObj) {
                         if (gj.nzIdxQP >= 0) { part.nz[gj.nzIdxQP] -= deltaG; }
                         partNeedsRLU = true;
                     }
+                    // update_value also sets the transition branch's offset current it_ (its sign follows v0), which
+                    // can change while the conductance does not; the current RHS below reads gj.it, so copy it here.
+                    if (gj.rtype == 1) { gj.it = jj.it_; }
                     double ic_sin_phi = 0.0;
                     if (gj.cprLen == 1) {
                         ic_sin_phi = gj.ic * (gj.cpr[0] * std::sin(phi0 - gj.phiOff));
